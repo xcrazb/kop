@@ -1,3 +1,11 @@
+-- PAPAYA HUB (CHOP ONLY)
+-- chop -> pickup -> Farm -> back to zone -> no target = server hop -> repeat
+-- + auto save settings + auto resume after hop + WalkSpeed +35 + anti AFK
+-- + instant re-pickup when the carried fruit is dropped
+-- + respawn jika tombol Farm / Base tidak ditemukan
+-- + tidak berhenti sendiri (hanya Stop / X) + auto rejoin saat disconnect
+-- Save this file as PapayaHub.lua in the executor's workspace folder.
+
 if not game:IsLoaded() then game.Loaded:Wait() end
 
 local Players = game:GetService("Players")
@@ -17,8 +25,9 @@ if _G._TesPickupCleanup then pcall(_G._TesPickupCleanup) end
 if _G._AutoPickupCleanup then pcall(_G._AutoPickupCleanup) end
 
 local TUNGGU_ZONA = 2     -- seconds to wait at a zone for trees to load
-local MAKS_PEMAIN = 2     -- hop only to servers with 1..this many players
-local TAMBAHAN_SPEED = 35
+local MIN_PEMAIN = 1      -- hop only to servers with MIN..MAKS players
+local MAKS_PEMAIN = 2
+local TAMBAHAN_SPEED = 50
 local HOP_SETELAH_ANTAR = false -- true = hop after every delivered fruit
 local RADIUS_JATUH = 40   -- jarak cari buah yang jatuh
 local BATAS_AMBIL = 8     -- detik mencoba ambil ulang
@@ -242,7 +251,7 @@ local bStart = tombol(panel, 0, 284, 454, 48, "Start", W.papaya, 20)
 bStart.TextColor3 = W.latar
 
 local function info(teks)
-    infoAtas.Text = teks
+    infoAtas.Text = "[v5] " .. teks
 end
 
 local function peringatan(teks)
@@ -601,8 +610,10 @@ local function ayun(pohon, aktif)
     end
     if not dekat() then return false end
 
-    hum:UnequipTools()
-    hum:EquipTool(kapak)
+    if kapak.Parent ~= char then
+        hum:UnequipTools()
+        hum:EquipTool(kapak)
+    end
     local darah, berubah = pohon:GetAttribute("Health"), os.clock()
     local gagal
     while aktif() and pohon.Parent and pohon:GetAttribute("State") == "Standing"
@@ -800,7 +811,7 @@ local function cariServerSepi()
         local daftar = {}
         for _, server in ipairs(hasil.data) do
             local n = tonumber(server.playing)
-            if n and n >= 0 and n <= MAKS_PEMAIN and server.id ~= game.JobId
+            if n and n >= MIN_PEMAIN and n <= MAKS_PEMAIN and server.id ~= game.JobId
                 and not table.find(SETTING.dikunjungi, server.id) then
                 table.insert(daftar, server.id)
             end
@@ -840,7 +851,7 @@ local function hopServer(aktif)
     sedangHop = true
     for _ = 1, 5 do
         if #daftar == 0 or not aktif() then break end
-        local id = table.remove(daftar, 1) -- emptiest first
+        local id = table.remove(daftar, math.random(#daftar)) -- acak
         info("Hopping server...")
         gagalTP = false
         local ok = pcall(TeleportService.TeleportToPlaceInstance, TeleportService,
@@ -1021,6 +1032,11 @@ local function proses(id)
                 arah = arah.Magnitude > 0.1 and arah.Unit or Vector3.new(1, 0, 0)
                 info("Heading to tree")
                 local sampai = jalanKe(pusat + arah * (radius + 2.5), 2.5, function()
+                    local hum, r, char = badan()
+                    if r and datar(r.Position, pusat) < 25 and not char:FindFirstChild("Axe") then
+                        local kapak = player.Backpack:FindFirstChild("Axe")
+                        if kapak then hum:EquipTool(kapak) end
+                    end
                     return aktif() and pohon.Parent ~= nil
                         and pohon:GetAttribute("State") == "Standing"
                 end)
@@ -1029,7 +1045,7 @@ local function proses(id)
                     continue
                 end
                 if sampai then
-                    task.wait(0.3)
+                    task.wait() -- satu frame saja, lalu langsung ayun
                     pohon = pohonTerdekat(lewati, pusat, 8)
                     if pohon then
                         local nama = pohon:GetAttribute("Fruit")
