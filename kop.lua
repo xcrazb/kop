@@ -1,8 +1,3 @@
--- PAPAYA HUB (CHOP ONLY)
--- chop -> pickup -> Farm -> back to zone -> no target = server hop -> repeat
--- + auto save settings + auto resume after hop + WalkSpeed +35 + anti AFK
--- + instant re-pickup when the carried fruit is dropped
--- Save this file as PapayaHub.lua in the executor's workspace folder.
 
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -412,6 +407,59 @@ local function pulihkanTabrakan()
 end
 
 ---------------------------------------------------------------------------
+-- RESPAWN
+---------------------------------------------------------------------------
+-- no fixed delay: continue as soon as the game has what the script needs
+local function siap()
+    local zones = workspace.Lobby:FindFirstChild("TreeZones")
+    if not badan() or not zones or #zones:GetChildren() == 0 then return false end
+    if not (player.Character:FindFirstChild("Axe") or player.Backpack:FindFirstChild("Axe")) then
+        return false
+    end
+    for _, o in ipairs(player.PlayerGui:GetDescendants()) do
+        if (o:IsA("TextLabel") or o:IsA("TextButton")) and o.ContentText == "Base" then
+            return true
+        end
+    end
+    return false
+end
+
+local jumlahRespawn = 0
+
+-- matikan karakter, lalu tunggu karakter baru sampai siap dipakai
+local function respawn(sebab)
+    -- pakai sesi, bukan syarat jalan kaki (syarat itu bisa false saat mati)
+    local id = sesi
+    local function aktif() return jalan and sesi == id end
+    if not aktif() then return end
+
+    jumlahRespawn += 1
+    info(sebab .. ", respawning...")
+    local lama = player.Character
+    local hum = lama and lama:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health > 0 then
+        hum:UnequipTools()
+        hum.Health = 0
+        pcall(function() lama:BreakJoints() end)
+    end
+
+    local batas = os.clock() + 15
+    while aktif() and os.clock() < batas
+        and (player.Character == lama or not badan()) do
+        task.wait(0.2)
+    end
+
+    -- tunggu kapak dan tombol Base muncul lagi
+    batas = os.clock() + 15
+    while aktif() and os.clock() < batas do
+        local ok, sudah = pcall(siap)
+        if ok and sudah then break end
+        task.wait(0.2)
+    end
+    task.wait(1) -- beri waktu GUI tampil
+end
+
+---------------------------------------------------------------------------
 -- MOVEMENT
 ---------------------------------------------------------------------------
 local function datar(a, b)
@@ -482,8 +530,14 @@ local function jalanKe(tujuan, dekat, aktif)
                     if macet == 2 then hum.Jump = true end
                     if macet >= 4 then
                         teleport += 1
-                        if teleport > 3 then return false, "Character is stuck" end
-                        if not keFarm() then return false, "Farm button not found" end
+                        if teleport > 3 then
+                            respawn("Character is stuck")
+                            return false
+                        end
+                        if not keFarm() then
+                            respawn("Farm not found")
+                            return false
+                        end
                         if not aktif() then return false end
                         memutar(target, aktif)
                         terbaik, macet, cek = math.huge, 0, 0
@@ -726,7 +780,7 @@ local antri = queue_on_teleport or queueonteleport
 local adaFile = false
 pcall(function() adaFile = isfile("PapayaHub.lua") end)
 local sudahAntri = false
-local gagalTP = false
+local gagalTP, sedangHop = false, false
 
 sambung(TeleportService.TeleportInitFailed, function(siapa)
     if siapa == player then gagalTP = true end
@@ -761,6 +815,16 @@ local function cariServerSepi()
     return {}
 end
 
+-- jalankan script lagi otomatis setelah pindah server / rejoin
+local function antriLanjut()
+    if antri and adaFile and not sudahAntri then
+        sudahAntri = pcall(antri, [[
+if not game:IsLoaded() then game.Loaded:Wait() end
+if not _G._HubCleanup then loadstring(readfile("PapayaHub.lua"))() end
+]])
+    end
+end
+
 -- on success the teleport ends this script; returning means the hop failed
 local function hopServer(aktif)
     info("Searching for a server...")
@@ -773,15 +837,10 @@ local function hopServer(aktif)
     local daftar = cariServerSepi()
     if not daftar or #daftar == 0 or not aktif() then return end
 
-    if antri and adaFile and not sudahAntri then
-        sudahAntri = pcall(antri, [[
-if not game:IsLoaded() then game.Loaded:Wait() end
-if not _G._HubCleanup then loadstring(readfile("PapayaHub.lua"))() end
-]])
-    end
-
+    antriLanjut()
+    sedangHop = true
     for _ = 1, 5 do
-        if #daftar == 0 or not aktif() then return end
+        if #daftar == 0 or not aktif() then break end
         local id = table.remove(daftar, 1) -- emptiest first
         info("Hopping server...")
         gagalTP = false
@@ -791,6 +850,7 @@ if not _G._HubCleanup then loadstring(readfile("PapayaHub.lua"))() end
         while aktif() and not gagalTP and os.clock() < batas do task.wait(0.5) end
         task.wait(2)
     end
+    sedangHop = false
 end
 
 ---------------------------------------------------------------------------
@@ -829,25 +889,11 @@ local function periksaZona(lewati, aktif)
     return false
 end
 
--- no fixed delay: continue as soon as the game has what the script needs
-local function siap()
-    local zones = workspace.Lobby:FindFirstChild("TreeZones")
-    if not badan() or not zones or #zones:GetChildren() == 0 then return false end
-    if not (player.Character:FindFirstChild("Axe") or player.Backpack:FindFirstChild("Axe")) then
-        return false
-    end
-    for _, o in ipairs(player.PlayerGui:GetDescendants()) do
-        if (o:IsA("TextLabel") or o:IsA("TextButton")) and o.ContentText == "Base" then
-            return true
-        end
-    end
-    return false
-end
-
 local function proses(id)
     local function aktif() return jalan and sesi == id end
     local lewati = {} -- failed attempts per tree; skipped after 2
     local sudahAntar = false
+    local gagalFarm, gagalSimpan, macetZona = 0, 0, 0
 
     info("Waiting for the game to load")
     local batasSiap = os.clock() + 30
@@ -857,7 +903,10 @@ local function proses(id)
     local aman
     local function cariFarm()
         info("Teleporting to Farm")
-        if not keFarm("Base") then return end
+        if not keFarm("Base") then
+            respawn("Base not found")
+            return
+        end
         task.wait(0.5)
         local _, root = badan()
         if not root then return end
@@ -866,26 +915,41 @@ local function proses(id)
             local pos = keFarm()
             if pos and datar(pos, diBase) > 20 then return pos end
         end
+        respawn("Farm not found")
     end
+    local respawnTerakhir = jumlahRespawn
     while aktif() do
+        -- habis respawn: posisi Farm dicari ulang dari awal
+        if respawnTerakhir ~= jumlahRespawn then
+            respawnTerakhir, aman = jumlahRespawn, nil
+        end
+        local sebelumRespawn = jumlahRespawn
+
         if not badan() then
             info("Waiting for respawn")
             task.wait(1)
         elseif not aman then
             -- every server: teleport to Farm first, then walk; retry until it works
             aman = cariFarm()
-            if not aman and aktif() then
-                info("Farm not detected, retrying in 3 seconds")
-                task.wait(3)
+            if aman then
+                gagalFarm = 0
+            elseif aktif() then
+                gagalFarm += 1
+                if gagalFarm >= 3 then
+                    gagalFarm = 0
+                    hopServer(aktif)
+                end
+                task.wait(1)
             end
         elseif membawa() then
             info("Carrying fruit to Farm")
             catatBuahLama()
-            local tiba, alasan = jalanKe(aman, 4, function()
+            local tiba = jalanKe(aman, 4, function()
                 if not (aktif() and membawa()) then return false end
                 catatBuahLama()
                 return true
             end)
+            if jumlahRespawn ~= sebelumRespawn then continue end
             local batas = os.clock() + 2
             while aktif() and membawa() and os.clock() < batas do
                 catatBuahLama()
@@ -894,16 +958,26 @@ local function proses(id)
             if not membawa() and badan() then
                 local _, root = badan()
                 if datar(root.Position, aman) > 15 then ambilLagi(aktif) end
-                if not membawa() then sudahAntar = HOP_SETELAH_ANTAR end
-            elseif membawa() then
-                if tiba then return berhenti("Fruit not secured after reaching Farm", true) end
-                if alasan then return berhenti(alasan, true) end
+                if not membawa() then
+                    gagalSimpan = 0
+                    sudahAntar = HOP_SETELAH_ANTAR
+                end
+            elseif membawa() and tiba then
+                gagalSimpan += 1
+                if gagalSimpan >= 3 then
+                    gagalSimpan = 0
+                    respawn("Fruit not secured")
+                else
+                    info("Fruit not secured, trying Farm again")
+                    aman = nil
+                end
             end
         elseif sudahAntar then
             -- back to the zone first, then leave this server
             info("Returning to zone " .. ZONA .. " before hop")
             jalanKe(titikZona, 12, aktif)
             if not aktif() then break end
+            if jumlahRespawn ~= sebelumRespawn then continue end
             if badan() then
                 hopServer(aktif)
                 if not aktif() then break end
@@ -916,8 +990,17 @@ local function proses(id)
             if not pohon then
                 local ada, alasan = periksaZona(lewati, aktif)
                 if not aktif() then break end
+                if jumlahRespawn ~= sebelumRespawn then
+                    macetZona += 1
+                    if macetZona >= 3 then
+                        macetZona = 0
+                        hopServer(aktif)
+                    end
+                    continue
+                end
+                macetZona = 0
                 if not ada then
-                    if alasan then return berhenti(alasan, true) end
+                    if alasan then info(alasan) end
                     if badan() then
                         hopServer(aktif)
                         if not aktif() then break end
@@ -942,6 +1025,10 @@ local function proses(id)
                     return aktif() and pohon.Parent ~= nil
                         and pohon:GetAttribute("State") == "Standing"
                 end)
+                if jumlahRespawn ~= sebelumRespawn then
+                    lewati[pohon] = (lewati[pohon] or 0) + 1
+                    continue
+                end
                 if sampai then
                     task.wait(0.3)
                     pohon = pohonTerdekat(lewati, pusat, 8)
@@ -954,12 +1041,12 @@ local function proses(id)
                         ambilGiant = giantPas
                         if ok and milikku and (giantPas or khususPas or cocok(pohon, MUTASI_PICKUP)) then
                             if not ambil(pusat, aktif, nama) and aktif() and badan() then
-                                return berhenti("Pickup failed", true)
+                                info("Pickup failed, moving to the next target")
                             end
                         elseif alasan == "lewati" then
                             lewati[pohon] = 2
                         elseif alasan then
-                            return berhenti(alasan, true)
+                            respawn(alasan)
                         elseif not ok then
                             lewati[pohon] = (lewati[pohon] or 0) + 1
                         end
@@ -986,8 +1073,15 @@ local function tekanStart()
     bStart.Text, bStart.BackgroundColor3 = "Stop", W.merah
     local id = sesi
     task.spawn(function()
-        local ok, err = pcall(proses, id)
-        if not ok and sesi == id then berhenti("Error: " .. tostring(err), true) end
+        -- error apa pun: tunggu sebentar lalu jalankan lagi
+        while jalan and sesi == id do
+            local ok, err = pcall(proses, id)
+            if not ok and jalan and sesi == id then
+                info("Error, restarting: " .. tostring(err))
+                warn("[PapayaHub]", err)
+            end
+            task.wait(3)
+        end
     end)
 end
 
@@ -995,6 +1089,21 @@ sambung(bStart.Activated, function()
     tekanStart()
     SETTING.chopJalan = jalan
     simpan()
+end)
+
+-- disconnect / kick: coba masuk lagi tiap 10 detik
+local sedangRejoin = false
+sambung(game:GetService("GuiService").ErrorMessageChanged, function(pesan)
+    if sedangRejoin or sedangHop or not jalan or pesan == "" then return end
+    sedangRejoin = true
+    task.spawn(function()
+        while hidup and jalan do
+            task.wait(10)
+            antriLanjut()
+            pcall(TeleportService.Teleport, TeleportService, game.PlaceId, player)
+        end
+        sedangRejoin = false
+    end)
 end)
 
 task.spawn(function()
