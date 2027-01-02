@@ -648,7 +648,7 @@ local function ayun(pohon, aktif)
             end
         end
         info("Chopping, HP " .. string.format("%.3g", baru or 0))
-        local lanjut = os.clock() + 0.36 -- jarak ayunan tetap
+        local lanjut = os.clock() + 0.15 -- jarak ayunan tetap
         while os.clock() < lanjut and pohon.Parent
             and pohon:GetAttribute("State") == "Standing" do
             task.wait() -- langsung keluar begitu pohon tumbang
