@@ -963,7 +963,7 @@ local function proses(id)
     local gagalFarm, gagalSimpan, macetZona = 0, 0, 0
 
     info("Waiting for the game to load")
-    local batasSiap = os.clock() + 15
+    local batasSiap = os.clock() + 10
     while aktif() and os.clock() < batasSiap and not siap() do task.wait(0.1) end
     if not aktif() then return end
 
