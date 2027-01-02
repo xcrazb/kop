@@ -24,7 +24,7 @@ if _G._HubCleanup then pcall(_G._HubCleanup) end
 if _G._TesPickupCleanup then pcall(_G._TesPickupCleanup) end
 if _G._AutoPickupCleanup then pcall(_G._AutoPickupCleanup) end
 
-local TUNGGU_ZONA = 2     -- seconds to wait at a zone for trees to load
+local TUNGGU_ZONA = 0.5     -- seconds to wait at a zone for trees to load
 local MIN_PEMAIN = 1      -- hop only to servers with MIN..MAKS players
 local MAKS_PEMAIN = 2
 local TAMBAHAN_SPEED = 50
@@ -464,7 +464,7 @@ local function respawn(sebab)
         if ok and sudah then break end
         task.wait(0.2)
     end
-    task.wait(1) -- beri waktu GUI tampil
+    task.wait(0.2) -- beri waktu GUI tampil
 end
 
 ---------------------------------------------------------------------------
@@ -511,12 +511,22 @@ local function keFarm(nama)
     local _, root = badan()
     if not target or not root then return end
     local sebelum = root.Position
-    firesignal(target.Activated)
-    task.wait(2)
-    if (root.Position - sebelum).Magnitude < 10 then
-        firesignal(target.MouseButton1Click)
-        task.wait(2)
+    local function pindah()
+        local batas = os.clock() + 1
+        repeat
+            task.wait(0.05)
+            _, root = badan()
+            if not root then return false end
+            if (root.Position - sebelum).Magnitude >= 10 then return true end
+        until os.clock() >= batas
+        return false
     end
+    firesignal(target.Activated)
+    if not pindah() and root then
+        firesignal(target.MouseButton1Click)
+        pindah()
+    end
+    task.wait(0.1)
     _, root = badan()
     return root and root.Position
 end
@@ -672,6 +682,53 @@ local function cariPrompt(buah, pos, radius)
     return hasil
 end
 
+local function buahTarget(lewati)
+    local _, root = badan()
+    local folder = workspace:FindFirstChild("GroundFruits")
+    if not root or not folder then return end
+    local hasil, jarak = nil, math.huge
+    for _, o in ipairs(folder:GetChildren()) do
+        if (lewati[o] or 0) < 2 and (lolosGiant(o) or lolosKhusus(o)
+            or (TEBANG[o:GetAttribute("Fruit")] and cocok(o, MUTASI_PICKUP))) then
+            local d = datar(o:GetPivot().Position, root.Position)
+            if d < jarak then hasil, jarak = o, d end
+        end
+    end
+    return hasil
+end
+
+local function ambilBuahTanah(lewati, aktif)
+    local buah = buahTarget(lewati)
+    if not buah then return end
+    local function ada()
+        return buah.Parent ~= nil and buah.Parent == workspace:FindFirstChild("GroundFruits")
+    end
+    info("Fallen fruit: " .. tostring(buah:GetAttribute("Fruit")))
+    local sebelumRespawn = jumlahRespawn
+    jalanKe(buah:GetPivot().Position, 5, function() return aktif() and ada() end)
+    if jumlahRespawn ~= sebelumRespawn then
+        lewati[buah] = 2
+        return
+    end
+    local batas = os.clock() + 6
+    while aktif() and ada() and not membawa() and os.clock() < batas do
+        local hum, root = badan()
+        if not root then return end
+        local pos = buah:GetPivot().Position
+        local ukuran = buah:IsA("Model") and buah:GetExtentsSize() or buah.Size
+        local prompt = cariPrompt(buah, pos, math.max(ukuran.X, ukuran.Z) / 2 + 8)
+        local di = prompt and posisiPrompt(prompt)
+        if di and (root.Position - di).Magnitude <= prompt.MaxActivationDistance then
+            prompt.HoldDuration = 0
+            fireproximityprompt(prompt)
+        else
+            hum:MoveTo(di or pos)
+        end
+        task.wait(0)
+    end
+    if aktif() and ada() and not membawa() then lewati[buah] = 2 end
+end
+
 local function ambil(pusat, aktif, nama)
     local batas = os.clock() + 50
     local prompt, buahLalu, cariBerikut = nil, nil, 0
@@ -697,7 +754,7 @@ local function ambil(pusat, aktif, nama)
                 hum:MoveTo(root.Position)
                 prompt.HoldDuration = 0
                 fireproximityprompt(prompt)
-                local konfirmasi = os.clock() + 0.5
+                local konfirmasi = os.clock() + 0.15
                 while aktif() and not membawa() and os.clock() < konfirmasi do
                     task.wait() -- lanjut begitu buah tercatat dibawa
                 end
@@ -752,7 +809,7 @@ local function ambilLagi(aktif)
         elseif not ketemu and os.clock() - mulai > 1 then
             return -- tidak ada buah jatuh
         end
-        task.wait(0.1)
+        task.wait(0)
     end
 end
 
@@ -858,7 +915,7 @@ local function hopServer(aktif)
             game.PlaceId, id, player)
         local batas = os.clock() + (ok and 20 or 2)
         while aktif() and not gagalTP and os.clock() < batas do task.wait(0.5) end
-        task.wait(2)
+        task.wait(1)
     end
     sedangHop = false
 end
@@ -885,7 +942,7 @@ local function periksaZona(lewati, aktif)
     local cek, ketemu = 0, false
     local tiba, alasan = jalanKe(titikZona, 12, function()
         if os.clock() - cek >= 0.5 then
-            cek, ketemu = os.clock(), pohonTerdekat(lewati) ~= nil
+            cek, ketemu = os.clock(), (pohonTerdekat(lewati) or buahTarget(lewati)) ~= nil
         end
         return aktif() and not ketemu
     end)
@@ -893,7 +950,7 @@ local function periksaZona(lewati, aktif)
     if not tiba then return false, alasan end
     local batas = os.clock() + TUNGGU_ZONA
     while aktif() and os.clock() < batas do
-        if pohonTerdekat(lewati) then return true end
+        if pohonTerdekat(lewati) or buahTarget(lewati) then return true end
         task.wait(0.5)
     end
     return false
@@ -906,25 +963,15 @@ local function proses(id)
     local gagalFarm, gagalSimpan, macetZona = 0, 0, 0
 
     info("Waiting for the game to load")
-    local batasSiap = os.clock() + 30
+    local batasSiap = os.clock() + 15
     while aktif() and os.clock() < batasSiap and not siap() do task.wait(0.1) end
     if not aktif() then return end
 
     local aman
     local function cariFarm()
         info("Teleporting to Farm")
-        if not keFarm("Base") then
-            respawn("Base not found")
-            return
-        end
-        task.wait(0.5)
-        local _, root = badan()
-        if not root then return end
-        local diBase = root.Position
-        for _ = 1, 3 do
-            local pos = keFarm()
-            if pos and datar(pos, diBase) > 20 then return pos end
-        end
+        local pos = keFarm()
+        if pos then return pos end
         respawn("Farm not found")
     end
     local respawnTerakhir = jumlahRespawn
@@ -992,9 +1039,11 @@ local function proses(id)
                 hopServer(aktif)
                 if not aktif() then break end
                 info("Hop failed, retrying in 30 seconds")
-                local batas = os.clock() + 30
+                local batas = os.clock() + 5
                 while aktif() and os.clock() < batas do task.wait(1) end
             end
+        elseif buahTarget(lewati) then
+            ambilBuahTanah(lewati, aktif)
         else
             local pohon = pohonTerdekat(lewati)
             if not pohon then
@@ -1016,7 +1065,7 @@ local function proses(id)
                         if not aktif() then break end
                         -- hop failed: wait, then check targets again
                         info("Hop failed, retrying in 30 seconds")
-                        local batas = os.clock() + 30
+                        local batas = os.clock() + 5
                         while aktif() and os.clock() < batas
                             and not pohonTerdekat(lewati) do
                             task.wait(1)
@@ -1130,6 +1179,99 @@ end)
 
 if not (antri and adaFile) then
     info("Auto-run after hop: OFF (save as PapayaHub.lua or use autoexec)")
+end
+
+---------------- WEBHOOK ----------------
+do
+    local WEBHOOK_URL = "https://discord.com/api/webhooks/1588700962497765530/EEgSmSvpztxug_V5mqsweKA8sKo1cDtdVUf26ttKAiiuTdRFTcaU-g3iKIykk_D-zqfG" -- isi URL webhook Discord di sini
+
+    local HttpService = game:GetService("HttpService")
+    local kirimHttp = request or http_request
+        or (syn and syn.request) or (http and http.request)
+    local total = 0
+
+    local function kirim(judul, isi)
+        if WEBHOOK_URL == "" or not kirimHttp then return end
+        task.spawn(function()
+            local ok, res = pcall(kirimHttp, {
+                Url = WEBHOOK_URL,
+                Method = "POST",
+                Headers = {["Content-Type"] = "application/json"},
+                Body = HttpService:JSONEncode({
+                    username = "Papaya Hub",
+                    embeds = {{
+                        title = judul,
+                        description = isi,
+                        color = 16747069,
+                        timestamp = DateTime.now():ToIsoDate(),
+                    }},
+                }),
+            })
+            if not ok then
+                warn("[PapayaHub] Webhook gagal:", res)
+            elseif res and res.StatusCode and res.StatusCode >= 300 then
+                warn("[PapayaHub] Webhook ditolak:", res.StatusCode, res.Body)
+            end
+        end)
+    end
+
+    -- semua buah di tas dan di tangan
+    local function buahDiTas()
+        local hasil = {}
+        for _, wadah in ipairs({player:FindFirstChild("Backpack"), player.Character}) do
+            for _, t in ipairs(wadah:GetChildren()) do
+                if t:IsA("Tool") and t:GetAttribute("Fruit") then
+                    table.insert(hasil, t)
+                end
+            end
+        end
+        return hasil
+    end
+
+    local sedangBawa = membawa()
+    sambung(player:GetAttributeChangedSignal("CarriedFruit"), function()
+        local sekarang = membawa()
+        if sekarang == sedangBawa then return end
+        sedangBawa = sekarang
+        if not sekarang then return end
+
+        -- mulai membawa: catat isi tas sekarang
+        local karakter = player.Character
+        local lama = {}
+        local awal = buahDiTas()
+        for _, t in ipairs(awal) do lama[t] = true end
+
+        task.spawn(function()
+            while hidup and membawa() do task.wait(0.1) end
+            -- tunggu maksimal 5 detik sampai buah baru muncul di tas
+            local batas = os.clock() + 5
+            while hidup and player.Character == karakter and os.clock() < batas do
+                local isiTas = buahDiTas()
+                if #isiTas > #awal then
+                    for _, t in ipairs(isiTas) do
+                        if not lama[t] then
+                            total += 1
+                            local giant = tonumber(t:GetAttribute("Giant")) or 0
+                            kirim("Buah masuk tas", table.concat({
+                                "**Akun:** " .. player.Name,
+                                "**Buah:** " .. tostring(t:GetAttribute("Fruit")),
+                                "**Nama item:** " .. t.Name,
+                                "**Mutasi:** " .. tostring(t:GetAttribute("Mutation") or "lihat nama item"),
+                                "**Giant:** " .. (giant > 0 and giant .. "%" or "tidak"),
+                                "**Buah di tas:** " .. #isiTas,
+                                "**Total sesi ini:** " .. total,
+                                "**Coklat:** " .. tostring(player:GetAttribute("Chocolate") or 0),
+                                "**P:** " .. tostring(player:GetAttribute("TimePoints") or 0),
+                            }, "\n"))
+                            return
+                        end
+                    end
+                end
+                if membawa() then return end
+                task.wait(0.2)
+            end
+        end)
+    end)
 end
 
 ---------------------------------------------------------------------------
